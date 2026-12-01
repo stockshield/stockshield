@@ -27,6 +27,8 @@ import com.stockshield.fds.config.FdsExecutorConfig;
 import com.stockshield.fds.detection.DetectionAlertListener;
 import com.stockshield.fds.detection.DetectionChangedEvent;
 import com.stockshield.fds.detection.DetectionResult;
+import com.stockshield.fds.detection.DetectionRule;
+import com.stockshield.fds.withdraw.WithdrawLimitChecker;
 
 /**
  * 탐지 사유 AI 설명 (FDS_AI_001). 판단은 규칙이 이미 했고, AI는 관리자가 읽기 쉽게 설명만 한다.
@@ -35,6 +37,7 @@ import com.stockshield.fds.detection.DetectionResult;
  *   인증 대기(PENDING)면 인증 성공·실패·만료로 바뀐 직후다. 대기 중에는 ai_stat_cd가 REQUESTED(요청 중)로 남는다.
  * - 커밋 뒤에 fdsExecutor에서 부른다. 요청 스레드는 기다리지 않는다(합의서 2절 규칙 5).
  * - 보내는 것: 규칙·결과 코드와 상세(dtl_data)뿐이다. 회원번호·아이디·계좌번호·IP·기기 정보·요청 해시는 빼고 보낸다(#3).
+ *   대량 출금이 인증 대기에서 결과가 바뀐 경우 비밀번호 입력 여부는 최종 결과에 맞춰 보낸다(withFinalResult).
  * - 결과: 성공이면 ai_rsn_cont·ai_chk_cont와 DONE, 10초 안에 답이 없거나 실패하면 FAILED(#4). 둘 다 ai_stat_cd가
  *   REQUESTED일 때만 바꾸고, mod_ts는 바꾸지 않는다(합의서 8절). 바뀌면 관제 화면에 다시 알린다.
  * - stockshield.ai.enabled=false(테스트 전용)면 부르지 않고 REQUESTED로 둔다.
@@ -110,17 +113,19 @@ public class DetectionAiExplainer {
     /** AI 서버를 불러 결과를 저장한다. 이미 REQUESTED가 아니면(다른 요청이 끝냄) 부르지 않는다 */
     void explain(long dtcSeq) {
         List<Target> rows = jdbcTemplate.query("""
-                        SELECT rule_cd, rslt_cd, dtl_data::text AS dtl FROM fds_detection
+                        SELECT rule_cd, rslt_cd, wdr_no, dtl_data::text AS dtl FROM fds_detection
                          WHERE dtc_seq = ? AND ai_stat_cd = 'REQUESTED'
                         """,
-                (rs, n) -> new Target(rs.getString("rule_cd"), rs.getString("rslt_cd"), rs.getString("dtl")), dtcSeq);
+                (rs, n) -> new Target(rs.getString("rule_cd"), rs.getString("rslt_cd"), rs.getString("wdr_no"),
+                        rs.getString("dtl")), dtcSeq);
         if (rows.isEmpty()) {
             return;
         }
         Target t = rows.get(0);
         DetectionReason reason = null;
         try {
-            reason = client.explain(dtcSeq, t.ruleCd(), t.rsltCd(), facts(t.dtl()));
+            Map<String, Object> facts = withFinalResult(t.ruleCd(), t.rsltCd(), t.wdrNo(), facts(t.dtl()));
+            reason = client.explain(dtcSeq, t.ruleCd(), t.rsltCd(), facts);
         } catch (RuntimeException e) {
             log.warn("AI 설명 실패 dtcSeq={}: {} {}", dtcSeq, e.getClass().getSimpleName(), e.getMessage());
         }
@@ -153,6 +158,32 @@ public class DetectionAiExplainer {
         }
     }
 
+    /**
+     * 대량 출금 탐지가 인증 대기(PENDING)에서 결과가 바뀐 경우, AI에 보내는 사실을 최종 결과에 맞춘다.
+     *
+     * dtl_data는 첫 428 때 저장한 그대로라 pwdProvided=false이고 failCntAfter가 없다. 앱 DB 계정은 dtl_data를
+     * 고칠 수 없으므로(DetectionRecorder 주석) 저장값은 두고 보내는 사실만 바꾼다. 이렇게 하지 않으면 비밀번호를
+     * 5번 틀려 잠긴 탐지에 "비밀번호를 입력하지 않았다"는 설명이 붙는다.
+     *
+     * - 재요청으로 결과가 바뀌면(PASS·FAIL·LOCKED) 출금 기록이 저장되어 wdr_no가 있다 → 비밀번호를 받은 것이다.
+     * - 5분 만료로 FAIL이 되면 wdr_no가 없다 → 비밀번호를 받지 않았으므로 그대로 보낸다.
+     * - LOCKED는 연속 오류가 MAX_PWD_FAIL에 닿았다는 뜻이므로 failCntAfter가 없으면 채운다.
+     * wdr_no는 판단에만 쓰고 보내지 않는다(SENSITIVE_KEYS).
+     */
+    static Map<String, Object> withFinalResult(String ruleCd, String rsltCd, String wdrNo, Map<String, Object> facts) {
+        boolean decidedByPassword = "PASS".equals(rsltCd) || "FAIL".equals(rsltCd) || "LOCKED".equals(rsltCd);
+        if (!DetectionRule.WITHDRAW_LARGE.name().equals(ruleCd) || !decidedByPassword || wdrNo == null
+                || !Boolean.FALSE.equals(facts.get("pwdProvided"))) {
+            return facts;
+        }
+        Map<String, Object> out = new LinkedHashMap<>(facts);
+        out.put("pwdProvided", true);
+        if ("LOCKED".equals(rsltCd) && !out.containsKey("failCntAfter")) {
+            out.put("failCntAfter", WithdrawLimitChecker.MAX_PWD_FAIL);
+        }
+        return out;
+    }
+
     @SuppressWarnings("unchecked")
     static Map<String, Object> scrub(Map<String, Object> in) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -169,6 +200,6 @@ public class DetectionAiExplainer {
         return s == null || s.length() <= MAX_LEN ? s : s.substring(0, MAX_LEN);
     }
 
-    private record Target(String ruleCd, String rsltCd, String dtl) {
+    private record Target(String ruleCd, String rsltCd, String wdrNo, String dtl) {
     }
 }
