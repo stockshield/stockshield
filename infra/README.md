@@ -122,12 +122,14 @@ docker exec -it stockshield-kafka /opt/kafka/bin/kafka-console-producer.sh --boo
 
 ## 배포 (EC2)
 
+> **운영 종료(2026-12-08):** 발표(2026-12-03)가 끝나 EC2 인스턴스(디스크 포함)를 종료하고, 탄력적 IP `13.55.65.203`을 해제하고, EventBridge 자동 켜기·끄기 일정 2개를 삭제했습니다. 지금은 사이트가 열리지 않고 AWS 요금도 나가지 않습니다. 아래는 운영할 때의 구성과 절차를 기록으로 남긴 것입니다. 다시 띄우려면 새 인스턴스를 만들어 같은 절차로 배포하면 되고, 주소(탄력적 IP)는 새로 받습니다.
+
 배포는 `infra/docker-compose.prod.yml` 하나로 전체 서비스를 띄웁니다.
 
 | 항목 | 값 |
 |---|---|
 | 서버 | AWS EC2 m7i-flex.large (시드니 ap-southeast-2), Ubuntu 24.04, Docker + compose |
-| 주소 | `http://13.55.65.203` (탄력적 IP, 서버를 중지했다 켜도 같음) |
+| 주소 | `http://13.55.65.203` (탄력적 IP, 서버를 중지했다 켜도 같았음. 2026-12-08 해제) |
 | 바깥에 여는 포트 | nginx 80 하나. SSH 22는 보안 그룹에 등록한 IP에서만 |
 | docker 네트워크 | `172.28.0.0/16` 고정, nginx는 `172.28.0.10` 고정 (메인 서버가 믿는 프록시 주소) |
 
@@ -151,7 +153,7 @@ Kafka UI는 배포에 넣지 않습니다.
 서버의 `~/stockshield/infra/.env`에 둡니다(권한 600, Git에 올리지 않음). 이름은 `infra/.env.example`과 같고, 배포에서 다른 점은 아래와 같습니다.
 
 - `POSTGRES_PASSWORD`·`DB_APP_PASSWORD`·`REDIS_PASSWORD`·`JWT_SECRET`·`INTERNAL_TOKEN`: 예시값이 아닌 새 무작위 값
-- `CORS_ALLOWED_ORIGINS=http://13.55.65.203` (브라우저 주소창과 글자 그대로 같게)
+- `CORS_ALLOWED_ORIGINS=http://<서버 주소>` (브라우저 주소창과 글자 그대로 같게)
 - `ADMIN_LGN_ID`·`ADMIN_EML_ADDR`·`ADMIN_PWD_HASH`: prod 프로필에서 비어 있으면 서버가 뜨지 않음. 해시는 작은따옴표로 감쌈(backend/README)
 - `MAIL_*`, `KIS_APP_KEY`·`KIS_APP_SECRET`, `GEMINI_API_KEY`, `FINLIGHT_API_KEY`: 각 담당자에게 받거나 발급
 - `COLLECTOR_MODE`: 기본 `KIS`. 같은 KIS 키로 노트북 수집기와 동시에 띄우지 않음
@@ -165,7 +167,7 @@ Kafka UI는 배포에 넣지 않습니다.
 ```bash
 git fetch origin
 git -c core.autocrlf=false archive --format=tar.gz -o deploy.tgz origin/develop
-scp -i <내 SSH 키> deploy.tgz ubuntu@13.55.65.203:~/
+scp -i <내 SSH 키> deploy.tgz ubuntu@<서버 주소>:~/
 ```
 
 서버에서 풀고 바뀐 서비스만 다시 빌드합니다.
@@ -200,7 +202,7 @@ docker compose -f infra/docker-compose.prod.yml down        # 데이터(볼륨)�
 
 ### 자동 켜기 · 끄기와 정기 작업
 
-서버는 AWS EventBridge Scheduler(시드니)가 평일에만 켜고 끕니다. 이 시간 밖에는 사이트가 열리지 않으니, 필요하면 EC2 콘솔에서 직접 켭니다(**인스턴스 상태 → 인스턴스 시작**).
+운영할 때 서버는 AWS EventBridge Scheduler(시드니)가 평일에만 켜고 껐습니다. 이 시간 밖에는 사이트가 열리지 않아, 필요하면 EC2 콘솔에서 직접 켰습니다(**인스턴스 상태 → 인스턴스 시작**). 두 일정은 2026-12-08에 삭제했습니다.
 
 | 시각 (한국, 평일) | 하는 일 | 어디서 |
 |---|---|---|
@@ -214,7 +216,8 @@ docker compose -f infra/docker-compose.prod.yml down        # 데이터(볼륨)�
 
 - GitHub Actions 예약 실행은 몇 시간 늦게 돌 수 있습니다. 그때 서버가 꺼져 있으면 '서버 꺼짐, 확인 못 함'으로 끝나고 다음 실행이 다시 확인합니다.
 - 수능처럼 개장 시각이 바뀌는 날은 코드가 따로 처리하지 않습니다.
+- 운영 종료 뒤 `reconcile.yml`을 꺼 두었습니다. 해제한 탄력적 IP는 다른 사용자에게 다시 배정될 수 있어 그 주소로 내부 토큰을 보내지 않기 위해서입니다. 다시 운영할 때는 새 주소로 `DEPLOY_BASE_URL` 변수를 등록한 뒤 워크플로를 다시 켭니다.
 
 ### 비용
 
-크레딧(무료 플랜)에서 서버가 켜져 있는 시간당 약 $0.12가 빠지고, 꺼져 있어도 디스크·고정 IP 요금이 조금 나갑니다. 쓰지 않는 기간에는 일정을 끄거나 인스턴스를 **중지**합니다(설정·데이터·고정 IP 유지). 발표가 끝나면 인스턴스를 종료하고 탄력적 IP를 해제합니다.
+크레딧(무료 플랜)에서 서버가 켜져 있는 시간당 약 $0.12가 빠졌고, 꺼져 있어도 디스크·고정 IP 요금이 조금 나갔습니다. 쓰지 않는 기간에는 일정을 끄거나 인스턴스를 **중지**했습니다(설정·데이터·고정 IP 유지). 발표가 끝난 뒤 2026-12-08에 인스턴스를 종료하고 탄력적 IP를 해제해, 지금은 요금이 나가지 않습니다.
