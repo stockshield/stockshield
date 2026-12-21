@@ -32,7 +32,7 @@ cd collector
 
 `infra/.env`의 `KIS_APP_KEY`·`KIS_APP_SECRET`·`KIS_ENV`·`KIS_REST_URL`·`KIS_WS_URL`을 읽습니다.
 
-> **같은 한국투자증권 키로 수집기를 두 곳에서 동시에 띄우지 않습니다.** 배포 서버가 켜져 있으면 내 PC에서는 `COLLECTOR_MODE=MOCK`으로 실행합니다.
+> **같은 한국투자증권 키로 수집기를 두 곳에서 동시에 띄우지 않습니다.** 배포 서버를 다시 띄웠다면 내 PC에서는 `COLLECTOR_MODE=MOCK`으로 실행합니다.
 
 ## 수집 방식
 
